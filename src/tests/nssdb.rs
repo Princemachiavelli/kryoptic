@@ -278,6 +278,19 @@ fn test_nssdb_init_token() {
     let ret = fn_login(session, CKU_SO, &mut [] as *mut u8, 0);
     assert_eq!(ret, CKR_OK);
 
+    /* that PIN-less SO is not authenticated, so it cannot mark a key
+     * CKA_TRUSTED (Storage::so_authenticates) */
+    err_or_panic!(
+        import_object(
+            session,
+            CKO_SECRET_KEY,
+            &[(CKA_KEY_TYPE, CKK_AES)],
+            &[(CKA_VALUE, &[0x22u8; 32])],
+            &[(CKA_TOKEN, false), (CKA_WRAP, true), (CKA_TRUSTED, true)],
+        ),
+        CKR_ATTRIBUTE_TYPE_INVALID
+    );
+
     /* set user pin */
     let user_pin = "User PIN Value";
     let ret = fn_init_pin(

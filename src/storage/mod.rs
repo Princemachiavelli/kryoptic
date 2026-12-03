@@ -132,6 +132,14 @@ pub trait Storage: Debug + Send + Sync {
         user_type: CK_USER_TYPE,
         pin: &[u8],
     ) -> Result<()>;
+    /// Whether an SO login is authenticated by an SO PIN of its own.
+    /// Attributes only the SO may set (CKA_TRUSTED) are settable only when
+    /// it is. A backend without a real SO, like NSS (which allows an SO
+    /// login without a PIN, only to set the first user PIN), keeps the
+    /// default and leaves them unsettable for everyone.
+    fn so_authenticates(&self) -> bool {
+        false
+    }
 }
 
 pub mod aci;

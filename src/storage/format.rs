@@ -541,4 +541,10 @@ impl Storage for StdStorageFormat {
         let data = self.aci.key_to_user_data(facilities, uid, pin)?;
         self.store.store_user(uid, &data)
     }
+
+    /// The SO has a PIN of its own (SO_ID), set when the token is
+    /// initialized, so an SO login is authenticated.
+    fn so_authenticates(&self) -> bool {
+        true
+    }
 }

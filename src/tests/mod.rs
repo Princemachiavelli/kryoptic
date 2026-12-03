@@ -335,6 +335,9 @@ mod attrs;
 
 mod objects;
 
+#[cfg(feature = "rsa")]
+mod trusted;
+
 mod init;
 
 mod mechs;

@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::vec::Vec;
 
-use crate::attribute::CkAttrs;
+use crate::attribute::{Attribute, CkAttrs};
 use crate::config::ObjectsDedup;
 use crate::defaults;
 use crate::error::Result;
@@ -710,11 +710,51 @@ impl Token {
         Ok(None)
     }
 
+    /// Separates an SO-set CKA_TRUSTED from a template.
+    ///
+    /// PKCS#11 lets only the SO set CKA_TRUSTED, the anchor that
+    /// CKA_WRAP_WITH_TRUSTED checks a wrapping key against. The key
+    /// factories declare the attribute NeverSettable, so a template that
+    /// carries it is refused on every path. When the SO is logged in, the
+    /// storage authenticates the SO with a PIN of its own (not NSS, see
+    /// [Storage::so_authenticates]), and the object is a public or secret
+    /// key (the classes that can wrap), this returns the requested value
+    /// and the template without it: the caller
+    /// runs the rest through the factory's normal checks and then applies
+    /// the value. Otherwise it returns None and leaves the whole template to
+    /// the factory, which refuses CKA_TRUSTED as before.
+    fn so_trusted(
+        &self,
+        class: CK_OBJECT_CLASS,
+        template: &[CK_ATTRIBUTE],
+    ) -> Result<Option<(bool, Vec<CK_ATTRIBUTE>)>> {
+        if !matches!(class, CKO_PUBLIC_KEY | CKO_SECRET_KEY)
+            || !self.is_logged_in(CKU_SO)
+            || !self.storage.so_authenticates()
+        {
+            return Ok(None);
+        }
+        let mut value = None;
+        let mut rest = Vec::with_capacity(template.len());
+        for ck_attr in template {
+            if ck_attr.type_ == CKA_TRUSTED {
+                if value.is_some() {
+                    return Err(CKR_TEMPLATE_INCONSISTENT)?;
+                }
+                value = Some(ck_attr.to_bool()?);
+            } else {
+                rest.push(*ck_attr);
+            }
+        }
+        Ok(value.map(|v| (v, rest)))
+    }
+
     /// Creates a new object based on a template.
     ///
     /// Dispatches to the appropriate object factory via
     /// [ObjectFactories::create] and then inserts the created object using
-    /// [Self::insert_object].
+    /// [Self::insert_object]. A CKA_TRUSTED in the template is accepted
+    /// only from the SO, on a public or secret key (see [Self::so_trusted]).
     ///
     /// Returns the handle of the newly created object.
     pub fn create_object(
@@ -722,7 +762,18 @@ impl Token {
         s_handle: CK_SESSION_HANDLE,
         template: &[CK_ATTRIBUTE],
     ) -> Result<CK_OBJECT_HANDLE> {
-        let object = self.facilities.factories.create(template)?;
+        let trusted = match template.iter().find(|a| a.type_ == CKA_CLASS) {
+            Some(class) => self.so_trusted(class.to_ulong()?, template)?,
+            None => None,
+        };
+        let object = match trusted {
+            Some((value, rest)) => {
+                let mut object = self.facilities.factories.create(&rest)?;
+                object.set_attr(Attribute::from_bool(CKA_TRUSTED, value))?;
+                object
+            }
+            None => self.facilities.factories.create(template)?,
+        };
 
         if object.is_token() {
             if !self.is_logged_in(KRY_UNSPEC) {
@@ -816,18 +867,32 @@ impl Token {
     /// Checks if the object is modifiable. Locates the object (session or
     /// token) and uses the appropriate object factory to validate and apply
     /// the changes defined in the template. Updates storage if it's a token
-    /// object.
+    /// object. A CKA_TRUSTED in the template is accepted only from the SO,
+    /// on a public or secret key (see [Self::so_trusted]).
     pub fn set_object_attrs(
         &mut self,
         o_handle: CK_OBJECT_HANDLE,
         template: &[CK_ATTRIBUTE],
     ) -> Result<()> {
+        let class = self.session_objects.get(&o_handle).map(|o| o.get_class());
+        let trusted = match class {
+            Some(c) => self.so_trusted(c, template)?,
+            None => None,
+        };
         match self.session_objects.get_mut(&o_handle) {
-            Some(mut obj) => self
-                .facilities
-                .factories
-                .get_object_factory(obj)?
-                .set_object_attributes(&mut obj, template),
+            Some(obj) => {
+                let factory =
+                    self.facilities.factories.get_object_factory(obj)?;
+                match trusted {
+                    Some((value, rest)) => {
+                        /* checks modifiability and the rest of the
+                         * template, and applies it, before CKA_TRUSTED */
+                        factory.set_object_attributes(obj, &rest)?;
+                        obj.set_attr(Attribute::from_bool(CKA_TRUSTED, value))
+                    }
+                    None => factory.set_object_attributes(obj, template),
+                }
+            }
             None => {
                 if !self.is_logged_in(KRY_UNSPEC) {
                     return Err(CKR_USER_NOT_LOGGED_IN)?;
@@ -851,7 +916,11 @@ impl Token {
                 if !obj.is_modifiable() {
                     return Err(CKR_ACTION_PROHIBITED)?;
                 }
-                factory.check_set_attributes(template)?;
+                let class = obj.get_attr_as_ulong(CKA_CLASS)?;
+                match self.so_trusted(class, template)? {
+                    Some((_, rest)) => factory.check_set_attributes(&rest)?,
+                    None => factory.check_set_attributes(template)?,
+                }
                 self.storage.update(&self.facilities, o_handle, template)
             }
         }
