@@ -348,6 +348,9 @@ mod chacha20;
 #[cfg(feature = "rsa")]
 mod rsa;
 
+#[cfg(all(feature = "rsa", feature = "aes"))]
+mod rsa_aes;
+
 mod session;
 
 #[cfg(feature = "ecdsa")]

@@ -36,6 +36,9 @@ mod pbkdf2;
 #[cfg(feature = "rsa")]
 mod rsa;
 
+#[cfg(all(feature = "rsa", feature = "aes"))]
+mod rsa_aes;
+
 #[cfg(feature = "sp800_108")]
 mod sp800_108;
 
@@ -111,6 +114,9 @@ fn register_all(mechs: &mut Mechanisms, ot: &mut ObjectFactories) {
 
     #[cfg(feature = "rsa")]
     rsa::register(mechs, ot);
+
+    #[cfg(all(feature = "rsa", feature = "aes"))]
+    rsa_aes::register(mechs, ot);
 
     #[cfg(feature = "sp800_108")]
     sp800_108::register(mechs, ot);
